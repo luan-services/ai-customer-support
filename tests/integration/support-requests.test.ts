@@ -119,24 +119,52 @@ const cases = fixture.groups.flatMap(({ expectedCategory, expectedDepartment, ca
 	cases.map((entry) => ({ ...entry, expectedCategory, expectedDepartment })),
 )
 
+const geminiTextResponse = (data: Record<string, string>) => Response.json({
+	candidates: [{
+		finishReason: 'STOP',
+		content: { parts: [{ text: JSON.stringify(data) }] },
+	}],
+})
+
+test('asks for the missing product damage detail', async () => {
+	const reply = 'Qual parte da peça chegou danificada?'
+	const geminiFetch = spyOn(globalThis, 'fetch')
+		.mockRejectedValue(new Error('Unexpected Gemini request'))
+		.mockResolvedValueOnce(geminiTextResponse({ category: 'DAMAGED_PRODUCT', summary: 'A peça chegou danificada.' }))
+		.mockResolvedValueOnce(geminiTextResponse({ action: 'ASK_FOR_INFO', reason: 'NONE', reply }))
+
+	try {
+		const response = await app.request('/support-requests', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ userId, orderId, message: 'Minha peça chegou danificada.' }),
+		})
+		expect(response.status).toBe(201)
+		expect(await response.json()).toMatchObject({ replyStatus: 'DRAFTED', reply, reviewReason: null })
+		expect(geminiFetch).toHaveBeenCalledTimes(2)
+	} finally {
+		geminiFetch.mockRestore()
+	}
+})
+
 for (const entry of cases) {
 	test(entry.id, async () => {
 		const analysis = { category: entry.expectedCategory, summary: entry.expectedSummary }
-		const geminiResponse = Response.json({
-			candidates: [{
-				finishReason: 'STOP',
-				content: { parts: [{ text: JSON.stringify(analysis) }] },
-			}],
-		})
+		const geminiResponse = geminiTextResponse(analysis)
 		const geminiFetch = spyOn(globalThis, 'fetch')
 			.mockRejectedValue(new Error('Unexpected fetch during integration test'))
 		const shouldRetry = entry.id === 'damaged-product-1'
 		const isExchange = entry.expectedCategory === 'EXCHANGE_OR_RETURN'
-		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange
+		const isProductIssue = entry.expectedCategory === 'DAMAGED_PRODUCT'
+			|| entry.expectedCategory === 'PRODUCT_NOT_AS_DESCRIBED'
+		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange || isProductIssue
 		const replyUnavailable = entry.id === 'delivery-1'
-		const reply = isExchange
+		let reply = isExchange
 			? 'Ainda não consigo confirmar o prazo de troca para este pedido.'
 			: 'Seu pedido está em preparação.'
+		if (isProductIssue) {
+			reply = 'Sinalizei sua solicitação para revisão humana.'
+		}
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		}
@@ -144,12 +172,9 @@ for (const entry of cases) {
 		if (hasAutomaticReply) {
 			geminiFetch.mockResolvedValueOnce(replyUnavailable
 				? new Response(null, { status: 503 })
-				: Response.json({
-					candidates: [{
-						finishReason: 'STOP',
-						content: { parts: [{ text: JSON.stringify({ action: 'REPLY', reason: 'NONE', reply }) }] },
-					}],
-				}))
+				: geminiTextResponse(isProductIssue
+					? { action: 'HANDOFF', reason: 'INVESTIGATION_REQUIRED', reply: 'O caso precisa de avaliação.' }
+					: { action: 'REPLY', reason: 'NONE', reply }))
 		}
 
 		try {
@@ -180,7 +205,8 @@ for (const entry of cases) {
 				status: 'ANALYZED',
 				department: entry.expectedDepartment,
 				reply: hasAutomaticReply && !replyUnavailable ? reply : null,
-				replyStatus: hasAutomaticReply && !replyUnavailable ? 'DRAFTED' : null,
+				replyStatus: hasAutomaticReply && !replyUnavailable ? (isProductIssue ? 'NEEDS_REVIEW' : 'DRAFTED') : null,
+				reviewReason: isProductIssue ? 'INVESTIGATION_REQUIRED' : null,
 				...analysis,
 			}
 			expect(result).toMatchObject(expected)
@@ -198,7 +224,11 @@ for (const entry of cases) {
 				const exchangeRequestBody = geminiFetch.mock.calls[1]?.[1]?.body
 				expect(String(exchangeRequestBody)).toContain('\\"eligibility\\":\\"UNCONFIRMED\\"')
 			}
-			expect(geminiFetch).toHaveBeenCalledTimes(shouldRetry || hasAutomaticReply ? 2 : 1)
+			if (isProductIssue) {
+				const productIssueRequestBody = geminiFetch.mock.calls[shouldRetry ? 2 : 1]?.[1]?.body
+				expect(String(productIssueRequestBody)).toContain(`\\"category\\":\\"${entry.expectedCategory}\\"`)
+			}
+			expect(geminiFetch).toHaveBeenCalledTimes(1 + Number(shouldRetry) + Number(hasAutomaticReply))
 		} finally {
 			geminiFetch.mockRestore()
 		}

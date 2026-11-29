@@ -5,7 +5,13 @@ import {
 	SupportRequestStatus,
 	TriageCategory,
 } from '../../../generated/prisma/enums'
-import { analyzeSupportMessage, decideDeliveryReply, decideExchangeReply, GeminiHttpError } from '../../lib/gemini'
+import {
+	analyzeSupportMessage,
+	decideDeliveryReply,
+	decideExchangeReply,
+	decideProductIssueReply,
+	GeminiHttpError,
+} from '../../lib/gemini'
 import { prisma } from '../../lib/prisma'
 import { getExchangeEligibility } from './support-requests.exchange-policy'
 import type { createSupportRequestSchema } from './support-requests.schemas'
@@ -18,8 +24,12 @@ type SupportReplyToSave = {
 }
 
 const maxAutomaticDeliveryReplies = 4
+const isProductIssue = (category: TriageCategory | null) => {
+	return category === TriageCategory.DAMAGED_PRODUCT || category === TriageCategory.PRODUCT_NOT_AS_DESCRIBED
+}
+
 const supportsAutomaticReply = (category: TriageCategory | null) => {
-	return category === TriageCategory.DELIVERY || category === TriageCategory.EXCHANGE_OR_RETURN
+	return category === TriageCategory.DELIVERY || category === TriageCategory.EXCHANGE_OR_RETURN || isProductIssue(category)
 }
 
 const turnLimitReply: SupportReplyToSave = {
@@ -191,9 +201,13 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 
 	let decision: Awaited<ReturnType<typeof decideDeliveryReply>>
 	try {
-		decision = category === TriageCategory.EXCHANGE_OR_RETURN
-			? await decideExchangeReply(history, order.number, getExchangeEligibility(order.deliveredAt))
-			: await decideDeliveryReply(history, order)
+		if (category === TriageCategory.EXCHANGE_OR_RETURN) {
+			decision = await decideExchangeReply(history, order.number, getExchangeEligibility(order.deliveredAt))
+		} else if (isProductIssue(category)) {
+			decision = await decideProductIssueReply(history, order.number, category)
+		} else {
+			decision = await decideDeliveryReply(history, order)
+		}
 	} catch (error) {
 		const upstreamStatus = error instanceof GeminiHttpError ? error.status : undefined
 		console.error('Support reply generation failed', {
