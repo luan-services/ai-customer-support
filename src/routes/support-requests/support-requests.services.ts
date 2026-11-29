@@ -11,6 +11,7 @@ import {
 	decideDeliveryReply,
 	decideExchangeReply,
 	decideOrderChangeReply,
+	decideOtherSupportReply,
 	decideProductIssueReply,
 	GeminiHttpError,
 } from '../../lib/gemini'
@@ -33,14 +34,6 @@ const orderStatusDescriptions: Record<OrderStatus, string> = {
 }
 const isProductIssue = (category: TriageCategory | null) => {
 	return category === TriageCategory.DAMAGED_PRODUCT || category === TriageCategory.PRODUCT_NOT_AS_DESCRIBED
-}
-
-const supportsAutomaticReply = (category: TriageCategory | null) => {
-	return category === TriageCategory.DELIVERY
-		|| category === TriageCategory.EXCHANGE_OR_RETURN
-		|| category === TriageCategory.BILLING
-		|| category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION
-		|| isProductIssue(category)
 }
 
 const turnLimitReply: SupportReplyToSave = {
@@ -100,7 +93,7 @@ export const createSupportRequest = async ({ userId, orderId, message }: z.infer
 const analyzeAndDraftSupportRequest = async (id: string, message: string) => {
 	const analyzedRequest = await analyzeAndUpdateSupportRequest(id, message)
 
-	if (!supportsAutomaticReply(analyzedRequest.category)) {
+	if (analyzedRequest.category === null) {
 		return analyzedRequest
 	}
 
@@ -182,7 +175,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 	}
 
 	const { message, status, category, order, messages } = supportRequest
-	const canDraftReply = status === SupportRequestStatus.ANALYZED && supportsAutomaticReply(category)
+	const canDraftReply = status === SupportRequestStatus.ANALYZED && category !== null
 	if (!canDraftReply) {
 		return { kind: 'ineligible' } as const
 	}
@@ -230,6 +223,8 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 			decision = await decideProductIssueReply(history, order.number, category)
 		} else if (category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION) {
 			decision = await decideOrderChangeReply(history, order)
+		} else if (category === TriageCategory.OTHER) {
+			decision = await decideOtherSupportReply(history)
 		} else {
 			decision = await decideDeliveryReply(history, order)
 		}

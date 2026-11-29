@@ -147,6 +147,42 @@ test('asks for the missing product damage detail', async () => {
 	}
 })
 
+test('asks for context before routing an unsupported request for review', async () => {
+	const reply = 'Como posso ajudar?'
+	const geminiFetch = spyOn(globalThis, 'fetch')
+		.mockRejectedValue(new Error('Unexpected Gemini request'))
+		.mockResolvedValueOnce(geminiTextResponse({ category: 'OTHER', summary: 'Cliente pede ajuda.' }))
+		.mockResolvedValueOnce(geminiTextResponse({ action: 'ASK_FOR_INFO', reason: 'NONE', reply }))
+		.mockResolvedValueOnce(geminiTextResponse({ action: 'HANDOFF', reason: 'INVESTIGATION_REQUIRED', reply: 'A pergunta precisa de avaliação.' }))
+
+	try {
+		const created = await app.request('/support-requests', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ userId, orderId, message: 'Preciso de ajuda.' }),
+		})
+		expect(created.status).toBe(201)
+		const createdBody: unknown = await created.json()
+		const { id } = createdRequestSchema.parse(createdBody)
+		expect(createdBody).toMatchObject({ replyStatus: 'DRAFTED', reply })
+
+		const followUp = await app.request(`/support-requests/${id}/messages`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ message: 'Vocês têm loja física em Campinas?' }),
+		})
+		expect(followUp.status).toBe(201)
+		expect(await followUp.json()).toMatchObject({ replyStatus: 'NEEDS_REVIEW' })
+		expect(await prisma.supportRequest.findUnique({ where: { id } })).toMatchObject({
+			category: 'OTHER',
+			reviewReason: 'INVESTIGATION_REQUIRED',
+		})
+		expect(geminiFetch).toHaveBeenCalledTimes(3)
+	} finally {
+		geminiFetch.mockRestore()
+	}
+})
+
 for (const entry of cases) {
 	test(entry.id, async () => {
 		const analysis = { category: entry.expectedCategory, summary: entry.expectedSummary }
@@ -157,10 +193,12 @@ for (const entry of cases) {
 		const isExchange = entry.expectedCategory === 'EXCHANGE_OR_RETURN'
 		const isBilling = entry.expectedCategory === 'BILLING'
 		const isOrderChange = entry.expectedCategory === 'ORDER_CHANGE_OR_CANCELLATION'
+		const isOther = entry.expectedCategory === 'OTHER'
+		const isCompliment = entry.id === 'other-6'
 		const isProductIssue = entry.expectedCategory === 'DAMAGED_PRODUCT'
 			|| entry.expectedCategory === 'PRODUCT_NOT_AS_DESCRIBED'
-		const needsInvestigation = isProductIssue || isOrderChange
-		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange || needsInvestigation
+		const needsInvestigation = isProductIssue || isOrderChange || (isOther && !isCompliment)
+		const hasAutomaticReply = !isBilling
 		const hasSavedReply = isBilling || hasAutomaticReply
 		const replyUnavailable = entry.id === 'delivery-1'
 		let reply = isExchange
@@ -174,6 +212,11 @@ for (const entry of cases) {
 		}
 		if (isOrderChange) {
 			reply = `O pedido TEST-${orderId} consta em preparação. Sinalizei sua solicitação para revisão humana.`
+		}
+		if (isOther) {
+			reply = isCompliment
+				? 'Que bom que você gostou da embalagem!'
+				: 'Sinalizei sua solicitação para revisão humana.'
 		}
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
