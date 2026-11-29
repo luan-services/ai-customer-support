@@ -156,9 +156,11 @@ for (const entry of cases) {
 		const shouldRetry = entry.id === 'damaged-product-1'
 		const isExchange = entry.expectedCategory === 'EXCHANGE_OR_RETURN'
 		const isBilling = entry.expectedCategory === 'BILLING'
+		const isOrderChange = entry.expectedCategory === 'ORDER_CHANGE_OR_CANCELLATION'
 		const isProductIssue = entry.expectedCategory === 'DAMAGED_PRODUCT'
 			|| entry.expectedCategory === 'PRODUCT_NOT_AS_DESCRIBED'
-		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange || isProductIssue
+		const needsInvestigation = isProductIssue || isOrderChange
+		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange || needsInvestigation
 		const hasSavedReply = isBilling || hasAutomaticReply
 		const replyUnavailable = entry.id === 'delivery-1'
 		let reply = isExchange
@@ -170,6 +172,9 @@ for (const entry of cases) {
 		if (isBilling) {
 			reply = 'Sinalizei sua solicitação para revisão do Financeiro.'
 		}
+		if (isOrderChange) {
+			reply = `O pedido TEST-${orderId} consta em preparação. Sinalizei sua solicitação para revisão humana.`
+		}
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		}
@@ -177,7 +182,7 @@ for (const entry of cases) {
 		if (hasAutomaticReply) {
 			geminiFetch.mockResolvedValueOnce(replyUnavailable
 				? new Response(null, { status: 503 })
-				: geminiTextResponse(isProductIssue
+				: geminiTextResponse(needsInvestigation
 					? { action: 'HANDOFF', reason: 'INVESTIGATION_REQUIRED', reply: 'O caso precisa de avaliação.' }
 					: { action: 'REPLY', reason: 'NONE', reply }))
 		}
@@ -211,9 +216,9 @@ for (const entry of cases) {
 				department: entry.expectedDepartment,
 				reply: hasSavedReply && !replyUnavailable ? reply : null,
 				replyStatus: hasSavedReply && !replyUnavailable
-					? (isProductIssue || isBilling ? 'NEEDS_REVIEW' : 'DRAFTED')
+				? (needsInvestigation || isBilling ? 'NEEDS_REVIEW' : 'DRAFTED')
 					: null,
-				reviewReason: isBilling ? 'BILLING_REVIEW_REQUIRED' : (isProductIssue ? 'INVESTIGATION_REQUIRED' : null),
+			reviewReason: isBilling ? 'BILLING_REVIEW_REQUIRED' : (needsInvestigation ? 'INVESTIGATION_REQUIRED' : null),
 				...analysis,
 			}
 			expect(result).toMatchObject(expected)
@@ -234,6 +239,11 @@ for (const entry of cases) {
 			if (isProductIssue) {
 				const productIssueRequestBody = geminiFetch.mock.calls[shouldRetry ? 2 : 1]?.[1]?.body
 				expect(String(productIssueRequestBody)).toContain(`\\"category\\":\\"${entry.expectedCategory}\\"`)
+			}
+			if (isOrderChange) {
+				const orderChangeRequestBody = geminiFetch.mock.calls[1]?.[1]?.body
+				expect(String(orderChangeRequestBody)).toContain('\\"status\\":\\"PROCESSING\\"')
+				expect(await prisma.order.findUnique({ where: { id: orderId } })).toMatchObject({ status: 'PROCESSING' })
 			}
 			if (entry.id === 'billing-1') {
 				const followUp = await app.request(`/support-requests/${requestId}/messages`, {

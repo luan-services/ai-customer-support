@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import {
+	type OrderStatus,
 	SupportMessageRole,
 	SupportReplyStatus,
 	SupportRequestStatus,
@@ -9,6 +10,7 @@ import {
 	analyzeSupportMessage,
 	decideDeliveryReply,
 	decideExchangeReply,
+	decideOrderChangeReply,
 	decideProductIssueReply,
 	GeminiHttpError,
 } from '../../lib/gemini'
@@ -24,6 +26,11 @@ type SupportReplyToSave = {
 }
 
 const maxAutomaticDeliveryReplies = 4
+const orderStatusDescriptions: Record<OrderStatus, string> = {
+	PROCESSING: 'em preparação',
+	IN_TRANSIT: 'em trânsito',
+	DELIVERED: 'como entregue',
+}
 const isProductIssue = (category: TriageCategory | null) => {
 	return category === TriageCategory.DAMAGED_PRODUCT || category === TriageCategory.PRODUCT_NOT_AS_DESCRIBED
 }
@@ -32,6 +39,7 @@ const supportsAutomaticReply = (category: TriageCategory | null) => {
 	return category === TriageCategory.DELIVERY
 		|| category === TriageCategory.EXCHANGE_OR_RETURN
 		|| category === TriageCategory.BILLING
+		|| category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION
 		|| isProductIssue(category)
 }
 
@@ -220,6 +228,8 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 			decision = await decideExchangeReply(history, order.number, getExchangeEligibility(order.deliveredAt))
 		} else if (isProductIssue(category)) {
 			decision = await decideProductIssueReply(history, order.number, category)
+		} else if (category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION) {
+			decision = await decideOrderChangeReply(history, order)
 		} else {
 			decision = await decideDeliveryReply(history, order)
 		}
@@ -239,10 +249,11 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 	}
 
 	const needsReview = decision.action === 'HANDOFF'
+	const reviewReply = category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION
+		? `O pedido ${order.number} consta ${orderStatusDescriptions[order.status]}. Sinalizei sua solicitação para revisão humana.`
+		: 'Sinalizei sua solicitação para revisão humana.'
 	return saveAssistantReply(id, {
-		reply: needsReview
-			? 'Sinalizei sua solicitação para revisão humana.'
-			: decision.reply,
+		reply: needsReview ? reviewReply : decision.reply,
 		replyStatus: needsReview ? SupportReplyStatus.NEEDS_REVIEW : SupportReplyStatus.DRAFTED,
 		reviewReason: needsReview ? decision.reason : null,
 	})
