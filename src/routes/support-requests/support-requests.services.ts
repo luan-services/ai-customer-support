@@ -29,7 +29,10 @@ const isProductIssue = (category: TriageCategory | null) => {
 }
 
 const supportsAutomaticReply = (category: TriageCategory | null) => {
-	return category === TriageCategory.DELIVERY || category === TriageCategory.EXCHANGE_OR_RETURN || isProductIssue(category)
+	return category === TriageCategory.DELIVERY
+		|| category === TriageCategory.EXCHANGE_OR_RETURN
+		|| category === TriageCategory.BILLING
+		|| isProductIssue(category)
 }
 
 const turnLimitReply: SupportReplyToSave = {
@@ -172,7 +175,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 
 	const { message, status, category, order, messages } = supportRequest
 	const canDraftReply = status === SupportRequestStatus.ANALYZED && supportsAutomaticReply(category)
-	if (!canDraftReply || !order) {
+	if (!canDraftReply) {
 		return { kind: 'ineligible' } as const
 	}
 
@@ -180,6 +183,18 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 		const { messages, order, ...saved } = supportRequest
 		const { reply, replyStatus, reviewReason } = saved
 		return { kind: 'alreadyInReview', supportRequest: saved, reply, replyStatus, reviewReason } as const
+	}
+
+	if (category === TriageCategory.BILLING) {
+		return saveAssistantReply(id, {
+			reply: 'Sinalizei sua solicitação para revisão do Financeiro.',
+			replyStatus: SupportReplyStatus.NEEDS_REVIEW,
+			reviewReason: 'BILLING_REVIEW_REQUIRED',
+		})
+	}
+
+	if (!order) {
+		return { kind: 'ineligible' } as const
 	}
 
 	const automaticReplyCount = messages.filter(({ role }) => role === SupportMessageRole.ASSISTANT).length

@@ -155,15 +155,20 @@ for (const entry of cases) {
 			.mockRejectedValue(new Error('Unexpected fetch during integration test'))
 		const shouldRetry = entry.id === 'damaged-product-1'
 		const isExchange = entry.expectedCategory === 'EXCHANGE_OR_RETURN'
+		const isBilling = entry.expectedCategory === 'BILLING'
 		const isProductIssue = entry.expectedCategory === 'DAMAGED_PRODUCT'
 			|| entry.expectedCategory === 'PRODUCT_NOT_AS_DESCRIBED'
 		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange || isProductIssue
+		const hasSavedReply = isBilling || hasAutomaticReply
 		const replyUnavailable = entry.id === 'delivery-1'
 		let reply = isExchange
 			? 'Ainda não consigo confirmar o prazo de troca para este pedido.'
 			: 'Seu pedido está em preparação.'
 		if (isProductIssue) {
 			reply = 'Sinalizei sua solicitação para revisão humana.'
+		}
+		if (isBilling) {
+			reply = 'Sinalizei sua solicitação para revisão do Financeiro.'
 		}
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -204,9 +209,11 @@ for (const entry of cases) {
 				message: entry.message,
 				status: 'ANALYZED',
 				department: entry.expectedDepartment,
-				reply: hasAutomaticReply && !replyUnavailable ? reply : null,
-				replyStatus: hasAutomaticReply && !replyUnavailable ? (isProductIssue ? 'NEEDS_REVIEW' : 'DRAFTED') : null,
-				reviewReason: isProductIssue ? 'INVESTIGATION_REQUIRED' : null,
+				reply: hasSavedReply && !replyUnavailable ? reply : null,
+				replyStatus: hasSavedReply && !replyUnavailable
+					? (isProductIssue || isBilling ? 'NEEDS_REVIEW' : 'DRAFTED')
+					: null,
+				reviewReason: isBilling ? 'BILLING_REVIEW_REQUIRED' : (isProductIssue ? 'INVESTIGATION_REQUIRED' : null),
 				...analysis,
 			}
 			expect(result).toMatchObject(expected)
@@ -214,7 +221,7 @@ for (const entry of cases) {
 			if (replyUnavailable) {
 				expect(createdBody).toMatchObject({ replyError: 'REPLY_UNAVAILABLE' })
 			}
-			if (hasAutomaticReply && !replyUnavailable) {
+			if (hasSavedReply && !replyUnavailable) {
 				const messages = await prisma.supportMessage.findMany({ where: { supportRequestId: requestId } })
 				expect(messages).toHaveLength(2)
 				expect(messages.map(({ role, message }) => ({ role, message })))
@@ -227,6 +234,15 @@ for (const entry of cases) {
 			if (isProductIssue) {
 				const productIssueRequestBody = geminiFetch.mock.calls[shouldRetry ? 2 : 1]?.[1]?.body
 				expect(String(productIssueRequestBody)).toContain(`\\"category\\":\\"${entry.expectedCategory}\\"`)
+			}
+			if (entry.id === 'billing-1') {
+				const followUp = await app.request(`/support-requests/${requestId}/messages`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ message: 'Ainda estou aguardando.' }),
+				})
+				expect(followUp.status).toBe(201)
+				expect(await followUp.json()).toMatchObject({ replyStatus: 'NEEDS_REVIEW', reply: null })
 			}
 			expect(geminiFetch).toHaveBeenCalledTimes(1 + Number(shouldRetry) + Number(hasAutomaticReply))
 		} finally {
