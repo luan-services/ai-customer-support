@@ -7,6 +7,13 @@ const users = [
 ] as const
 
 const [marina, rafael] = users
+const deliveredOrder = {
+	number: 'PED-1002',
+	userId: marina.id,
+	status: OrderStatus.DELIVERED,
+	deliveredAt: new Date('2026-11-26'),
+}
+
 const orders = [
 	{
 		number: 'PED-1001',
@@ -14,11 +21,7 @@ const orders = [
 		status: OrderStatus.IN_TRANSIT,
 		estimatedDelivery: new Date('2026-11-30'),
 	},
-	{
-		number: 'PED-1002',
-		userId: marina.id,
-		status: OrderStatus.DELIVERED,
-	},
+	deliveredOrder,
 	{
 		number: 'PED-1003',
 		userId: rafael.id,
@@ -44,6 +47,15 @@ try {
 			create: order,
 			update: {},
 		})),
+		prisma.order.updateMany({
+			where: {
+				number: deliveredOrder.number,
+				userId: deliveredOrder.userId,
+				status: deliveredOrder.status,
+				deliveredAt: null,
+			},
+			data: { deliveredAt: deliveredOrder.deliveredAt },
+		}),
 	])
 	console.log('Seed concluído. Usuários fictícios:')
 	console.table(users)
