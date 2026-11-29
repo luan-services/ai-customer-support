@@ -126,7 +126,7 @@ supportRequestsRouter.post('/:id/draft-reply', async (c) => {
 	}
 
 	if (result.kind === 'ineligible') {
-		throw new HTTPException(409, { message: 'A draft requires an analyzed delivery request with a linked order' })
+		throw new HTTPException(409, { message: 'A draft requires an analyzed request in a supported category with a linked order' })
 	}
 
 	if (result.kind === 'generationFailed') {

@@ -5,8 +5,9 @@ import {
 	SupportRequestStatus,
 	TriageCategory,
 } from '../../../generated/prisma/enums'
-import { analyzeSupportMessage, decideDeliveryReply, GeminiHttpError } from '../../lib/gemini'
+import { analyzeSupportMessage, decideDeliveryReply, decideExchangeReply, GeminiHttpError } from '../../lib/gemini'
 import { prisma } from '../../lib/prisma'
+import { getExchangeEligibility } from './support-requests.exchange-policy'
 import type { createSupportRequestSchema } from './support-requests.schemas'
 import { departmentByCategory } from './support-requests.triage'
 
@@ -17,6 +18,10 @@ type SupportReplyToSave = {
 }
 
 const maxAutomaticDeliveryReplies = 4
+const supportsAutomaticReply = (category: TriageCategory | null) => {
+	return category === TriageCategory.DELIVERY || category === TriageCategory.EXCHANGE_OR_RETURN
+}
+
 const turnLimitReply: SupportReplyToSave = {
 	reply: 'Sinalizei sua solicitação para revisão humana para que o atendimento possa continuar.',
 	replyStatus: SupportReplyStatus.NEEDS_REVIEW,
@@ -74,7 +79,7 @@ export const createSupportRequest = async ({ userId, orderId, message }: z.infer
 const analyzeAndDraftSupportRequest = async (id: string, message: string) => {
 	const analyzedRequest = await analyzeAndUpdateSupportRequest(id, message)
 
-	if (analyzedRequest.category !== TriageCategory.DELIVERY) {
+	if (!supportsAutomaticReply(analyzedRequest.category)) {
 		return analyzedRequest
 	}
 
@@ -147,7 +152,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 				orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
 				select: { id: true, role: true, message: true },
 			},
-			order: { select: { number: true, status: true, estimatedDelivery: true } },
+			order: { select: { number: true, status: true, estimatedDelivery: true, deliveredAt: true } },
 		},
 	})
 
@@ -156,7 +161,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 	}
 
 	const { message, status, category, order, messages } = supportRequest
-	const canDraftReply = status === SupportRequestStatus.ANALYZED && category === TriageCategory.DELIVERY
+	const canDraftReply = status === SupportRequestStatus.ANALYZED && supportsAutomaticReply(category)
 	if (!canDraftReply || !order) {
 		return { kind: 'ineligible' } as const
 	}
@@ -168,7 +173,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 	}
 
 	const automaticReplyCount = messages.filter(({ role }) => role === SupportMessageRole.ASSISTANT).length
-	if (automaticReplyCount >= maxAutomaticDeliveryReplies) {
+	if (category === TriageCategory.DELIVERY && automaticReplyCount >= maxAutomaticDeliveryReplies) {
 		return saveAssistantReply(id, turnLimitReply)
 	}
 
@@ -186,7 +191,9 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 
 	let decision: Awaited<ReturnType<typeof decideDeliveryReply>>
 	try {
-		decision = await decideDeliveryReply(history, order)
+		decision = category === TriageCategory.EXCHANGE_OR_RETURN
+			? await decideExchangeReply(history, order.number, getExchangeEligibility(order.deliveredAt))
+			: await decideDeliveryReply(history, order)
 	} catch (error) {
 		const upstreamStatus = error instanceof GeminiHttpError ? error.status : undefined
 		console.error('Support reply generation failed', {
@@ -234,7 +241,7 @@ const saveAssistantReply = (supportRequestId: string, replyData: SupportReplyToS
 		}
 
 		let finalReplyData = replyData
-		if (replyData.replyStatus === SupportReplyStatus.DRAFTED) {
+		if (saved.category === TriageCategory.DELIVERY && replyData.replyStatus === SupportReplyStatus.DRAFTED) {
 			// Reconfere o limite com a solicitação bloqueada pela atualização acima.
 			const automaticReplyCount = await tx.supportMessage.count({
 				where: { supportRequestId, role: SupportMessageRole.ASSISTANT },

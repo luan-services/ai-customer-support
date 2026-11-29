@@ -131,14 +131,17 @@ for (const entry of cases) {
 		const geminiFetch = spyOn(globalThis, 'fetch')
 			.mockRejectedValue(new Error('Unexpected fetch during integration test'))
 		const shouldRetry = entry.id === 'damaged-product-1'
-		const isDelivery = entry.expectedCategory === 'DELIVERY'
+		const isExchange = entry.expectedCategory === 'EXCHANGE_OR_RETURN'
+		const hasAutomaticReply = entry.expectedCategory === 'DELIVERY' || isExchange
 		const replyUnavailable = entry.id === 'delivery-1'
-		const reply = 'Seu pedido está em preparação.'
+		const reply = isExchange
+			? 'Ainda não consigo confirmar o prazo de troca para este pedido.'
+			: 'Seu pedido está em preparação.'
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		}
 		geminiFetch.mockResolvedValueOnce(geminiResponse)
-		if (isDelivery) {
+		if (hasAutomaticReply) {
 			geminiFetch.mockResolvedValueOnce(replyUnavailable
 				? new Response(null, { status: 503 })
 				: Response.json({
@@ -176,8 +179,8 @@ for (const entry of cases) {
 				message: entry.message,
 				status: 'ANALYZED',
 				department: entry.expectedDepartment,
-				reply: isDelivery && !replyUnavailable ? reply : null,
-				replyStatus: isDelivery && !replyUnavailable ? 'DRAFTED' : null,
+				reply: hasAutomaticReply && !replyUnavailable ? reply : null,
+				replyStatus: hasAutomaticReply && !replyUnavailable ? 'DRAFTED' : null,
 				...analysis,
 			}
 			expect(result).toMatchObject(expected)
@@ -185,13 +188,17 @@ for (const entry of cases) {
 			if (replyUnavailable) {
 				expect(createdBody).toMatchObject({ replyError: 'REPLY_UNAVAILABLE' })
 			}
-			if (isDelivery && !replyUnavailable) {
+			if (hasAutomaticReply && !replyUnavailable) {
 				const messages = await prisma.supportMessage.findMany({ where: { supportRequestId: requestId } })
 				expect(messages).toHaveLength(2)
 				expect(messages.map(({ role, message }) => ({ role, message })))
 					.toContainEqual({ role: 'ASSISTANT', message: reply })
 			}
-			expect(geminiFetch).toHaveBeenCalledTimes(shouldRetry || isDelivery ? 2 : 1)
+			if (isExchange) {
+				const exchangeRequestBody = geminiFetch.mock.calls[1]?.[1]?.body
+				expect(String(exchangeRequestBody)).toContain('\\"eligibility\\":\\"UNCONFIRMED\\"')
+			}
+			expect(geminiFetch).toHaveBeenCalledTimes(shouldRetry || hasAutomaticReply ? 2 : 1)
 		} finally {
 			geminiFetch.mockRestore()
 		}
