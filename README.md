@@ -2,21 +2,28 @@
 
 MVP de atendimento para uma loja virtual de roupas. A API valida o vínculo entre o usuário e o pedido, salva a mensagem no PostgreSQL e usa o Gemini para classificar e resumir a solicitação. Um mapeamento fixo atribui o departamento responsável.
 
-**Primeira versão funcional de `RESPOSTA`**. O cliente pode iniciar uma conversa sobre um pedido, receber respostas automáticas com o contexto da entrega e ter o caso sinalizado para atendimento humano. No momento só funciona para mensagens categorizadas
-como problema de entrega (`DELIVERY`).
+**Primeira versão funcional do atendimento nas sete categorias.** O cliente pode iniciar uma conversa sobre um pedido, receber orientação automática e ter o caso sinalizado para atendimento humano. O encaminhamento termina na fila de revisão, consultável pela API.
 
 Interface, notificações e chat em tempo real com atendente ficam para uma versão futura.
 
-## Fluxo de entrega
+## Fluxo de atendimento
 
 1. O cliente escolhe um pedido e envia a primeira mensagem. O backend confere o vínculo entre `userId` e `orderId` e salva a fala antes de chamar o Gemini.
-2. O Gemini classifica a solicitação. Em `DELIVERY`, o backend usa o histórico e os dados do pedido para gerar e salvar a primeira resposta no mesmo `POST`. As demais categorias ficam registradas e classificadas.
-3. As próximas falas vão para `/messages`. O Gemini pode responder com os dados disponíveis, fazer uma pergunta útil ou recomendar revisão humana.
-4. Se o cliente pedir um atendente, se o caso exigir investigação ou se chegar uma nova fala depois de quatro respostas automáticas, o backend registra `NEEDS_REVIEW`, salva um aviso ao cliente e interrompe as respostas automáticas. As novas falas continuam no histórico.
+2. O Gemini classifica a solicitação. O backend usa a categoria para escolher o fluxo e salva a primeira resposta ou o aviso de revisão no mesmo `POST`.
+3. As próximas falas vão para `/messages`. Em uma conversa ativa, o Gemini pode responder com os dados disponíveis, fazer uma pergunta ou indicar revisão humana.
+4. Quando encaminha o caso, o backend registra `NEEDS_REVIEW`, salva um aviso para o cliente e interrompe as respostas automáticas. As novas falas continuam no histórico.
 
-Um pedido que consta como entregue pode receber uma resposta normal. Se o cliente disser que não recebeu, a IA pode perguntar se alguém recebeu por ele e sinalizar revisão quando o histórico mostrar que é preciso investigar.
+| Categoria | Departamento | Atendimento |
+| --- | --- | --- |
+| `DELIVERY` | Logística | Informa status e previsão usando os dados do pedido. Se constar como entregue e o cliente disser que não recebeu, pode pedir uma verificação ou encaminhar para investigação. Depois de quatro respostas automáticas, a próxima fala aciona revisão. |
+| `EXCHANGE_OR_RETURN` | Pós-venda | Usa o prazo de sete dias corridos da loja fictícia, calculado pelo backend a partir da data de entrega. Orienta quando o pedido está no prazo, informa quando não pode confirmar e sinaliza revisão se o cliente insistir ou pedir uma exceção. |
+| `DAMAGED_PRODUCT` | Pós-venda | Pergunta qual foi o dano se faltar detalhe e encaminha para avaliação quando o relato estiver claro. |
+| `PRODUCT_NOT_AS_DESCRIBED` | Pós-venda | Pergunta o que veio diferente do anúncio se faltar detalhe e encaminha para avaliação quando o relato estiver claro. |
+| `BILLING` | Financeiro | Encaminha diretamente após a triagem e devolve uma mensagem fixa. Usa o Gemini apenas para classificar e resumir. |
+| `ORDER_CHANGE_OR_CANCELLATION` | Atendimento | Pode pedir um detalhe quando o pedido estiver em preparação. No encaminhamento, informa o status registrado. A alteração ou o cancelamento ficam para avaliação humana. |
+| `OTHER` | Atendimento | Pede contexto se a mensagem for vaga, responde a elogios ou agradecimentos e encaminha solicitações que exigem dados ou ações indisponíveis. |
 
-Use `GET /support-requests?replyStatus=NEEDS_REVIEW` para consultar a fila. O campo `reviewReason` identifica `HUMAN_REQUESTED`, `INVESTIGATION_REQUIRED` ou `TURN_LIMIT_REACHED` no fluxo atual.
+Use `GET /support-requests?replyStatus=NEEDS_REVIEW` para consultar a fila. O campo `reviewReason` identifica pedido explícito de atendente (`HUMAN_REQUESTED`), necessidade de investigação (`INVESTIGATION_REQUIRED`), limite de respostas de entrega (`TURN_LIMIT_REACHED`) ou revisão financeira (`BILLING_REVIEW_REQUIRED`).
 
 ## Rodar localmente
 
@@ -33,8 +40,8 @@ Com o banco rodando, instale as dependências, aplique as migrations, gere o Pri
 
 ```powershell
 bun install
-bunx --bun prisma migrate deploy --config prisma7.config.ts
-bunx --bun prisma generate --config prisma7.config.ts
+bunx --bun prisma migrate deploy
+bunx --bun prisma generate
 bun run prisma/seed.ts
 bun run dev
 ```
@@ -47,11 +54,11 @@ A API fica em `http://localhost:3000`.
 | --- | --- | --- |
 | `GET` | `/health` | Consultar o status da API |
 | `GET` | `/users/:userId/orders` | Listar os pedidos do usuário |
-| `POST` | `/support-requests` | Criar uma solicitação e gerar a primeira resposta de entrega |
+| `POST` | `/support-requests` | Criar uma solicitação e devolver a primeira resposta ou o aviso de revisão |
 | `GET` | `/support-requests` | Listar solicitações, com filtro opcional `replyStatus` |
 | `GET` | `/support-requests/:id` | Consultar a solicitação e seu histórico |
 | `POST` | `/support-requests/:id/messages` | Registrar outra fala e responder se o atendimento automático estiver ativo |
-| `POST` | `/support-requests/:id/draft-reply` | Tentar gerar uma resposta para uma conversa de entrega já classificada |
+| `POST` | `/support-requests/:id/draft-reply` | Tentar gerar uma resposta para uma conversa já classificada |
 | `POST` | `/support-requests/:id/retry` | Repetir uma triagem que ficou `FAILED` |
 
 ### Exemplo de conversa com `curl`
@@ -88,10 +95,16 @@ Se a **triagem** falhar, a solicitação fica `FAILED` e pode ser reprocessada e
 
 ## Testes
 
-A última execução da suíte de integração passou com **44 testes**. Ela usa o PostgreSQL indicado por `DATABASE_URL`, simula o Gemini e verifica a primeira resposta automática, a preservação da solicitação em caso de falha e o encaminhamento pelo limite de respostas. Use um banco de desenvolvimento com as migrations aplicadas.
+A última execução passou com **46 testes de integração**. A suíte usa o PostgreSQL indicado por `DATABASE_URL` e simula o Gemini para verificar a triagem, as respostas, as falhas e os encaminhamentos nas sete categorias. Use um banco de desenvolvimento com as migrations aplicadas.
 
 ```powershell
 bun test tests/integration/support-requests.test.ts
+```
+
+Os cinco testes unitários da política de troca cobrem o primeiro e o último dia do prazo, a entrada no oitavo dia e datas ausentes ou futuras.
+
+```powershell
+bun test src/routes/support-requests/support-requests.exchange-policy.test.ts
 ```
 
 O script de entrega usa o Gemini real para avaliar quatro cenários que cobrem consulta de status, primeiro relato de não recebimento, investigação e pedido de atendimento humano.
@@ -100,8 +113,10 @@ O script de entrega usa o Gemini real para avaliar quatro cenários que cobrem c
 bun run scripts/test-delivery-reply.ts
 ```
 
-A avaliação de triagem usa o Gemini real com uma mensagem de cada categoria. Ela compara categoria e departamento e imprime os resumos para revisão. É necessário o valor RUN_GEMINI_EVAL = '1' no .env
+A avaliação de triagem usa o Gemini real com uma mensagem de cada categoria. Ela compara categoria e departamento e imprime os resumos para revisão. Defina `RUN_GEMINI_EVAL=1` para ativá-la.
 
 ```powershell
+$env:RUN_GEMINI_EVAL = '1'
 bun test tests/evaluation/triage.test.ts
+Remove-Item Env:RUN_GEMINI_EVAL
 ```
