@@ -1,9 +1,14 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { userOrdersParamsSchema } from './users.schemas'
-import { listUserOrders } from './users.services'
+import { listUserOrders, listUsers } from './users.services'
 
 export const usersRouter = new Hono()
+
+usersRouter.get('/', async (c) => {
+	const users = await listUsers()
+	return c.json(users, 200)
+})
 
 usersRouter.get('/:userId/orders', async (c) => {
 	const params = userOrdersParamsSchema.safeParse(c.req.param())

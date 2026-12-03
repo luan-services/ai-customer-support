@@ -46,13 +46,14 @@ bun run prisma/seed.ts
 bun run dev
 ```
 
-A API fica em `http://localhost:3000`.
+A API usa `http://localhost:3000` por padrão. Se configurar `PORT=4004` para rodar junto com o Next.js, use `http://localhost:4004` nos exemplos.
 
 ## Rotas
 
 | Método | Rota | Uso |
 | --- | --- | --- |
 | `GET` | `/health` | Consultar o status da API |
+| `GET` | `/users` | Listar os usuários com `id` e `name`, ordenados por nome |
 | `GET` | `/users/:userId/orders` | Listar os pedidos do usuário |
 | `POST` | `/support-requests` | Criar uma solicitação e devolver a primeira resposta ou o aviso de revisão |
 | `GET` | `/support-requests` | Listar solicitações, com filtro opcional `replyStatus` |
@@ -65,9 +66,10 @@ A API fica em `http://localhost:3000`.
 
 O exemplo usa a Marina, criada pelo seed, e o pedido `PED-1002`, que consta como entregue.
 
-1. Liste os pedidos e copie o `id` do `PED-1002`.
+1. Liste os usuários, escolha a Marina e copie o `id` do `PED-1002` na lista de pedidos dela.
 
    ```powershell
+   curl.exe http://localhost:3000/users
    curl.exe http://localhost:3000/users/7fb43c27-bb18-457a-a0a9-518383e96b28/orders
    ```
 

@@ -1,5 +1,12 @@
 import { prisma } from '../../lib/prisma'
 
+export const listUsers = () => {
+	return prisma.user.findMany({
+		select: { id: true, name: true },
+		orderBy: [{ name: 'asc' }, { id: 'asc' }],
+	})
+}
+
 export const listUserOrders = async (userId: string) => {
 	const user = await prisma.user.findUnique({
 		where: { id: userId },
