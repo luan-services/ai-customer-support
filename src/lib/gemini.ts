@@ -8,6 +8,8 @@ const model = 'gemini-3.1-flash-lite'
 
 /* monta a URL da API usando o nome do modelo e a operação generateContent */
 const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
+const requestTimeoutMs = 30_000
+const retryDelayMs = 500
 
 export class GeminiHttpError extends Error {
 	constructor(readonly status: number) {
@@ -62,15 +64,16 @@ const requestGeminiJson = async (
 		throw new Error('GEMINI_API_KEY is required')
 	}
 
-	/* envia uma requisição HTTP para a API. */
-	const response = await fetch(endpoint, {
+	const deadline = performance.now() + requestTimeoutMs
+	const signal = AbortSignal.timeout(requestTimeoutMs)
+	const requestOptions: RequestInit = {
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
 			'x-goog-api-key': apiKey,
 		},
 		redirect: 'error',
-		signal: AbortSignal.timeout(30_000),
+		signal,
 
 		/* converte o objeto JavaScript abaixo em uma string JSON para envio */
 		body: JSON.stringify({
@@ -109,7 +112,17 @@ const requestGeminiJson = async (
 				responseJsonSchema,
 			},
 		}),
-	})
+	}
+
+	let response = await fetch(endpoint, requestOptions)
+	// A espera e a segunda tentativa usam o mesmo orçamento da primeira chamada.
+	if (response.status === 503 && deadline - performance.now() > retryDelayMs) {
+		void response.body?.cancel().catch(() => undefined)
+		await Bun.sleep(retryDelayMs)
+		if (!signal.aborted && performance.now() < deadline) {
+			response = await fetch(endpoint, requestOptions)
+		}
+	}
 
 	/*
 	 * fetch não lança erro automaticamente para status como 400 ou 500.

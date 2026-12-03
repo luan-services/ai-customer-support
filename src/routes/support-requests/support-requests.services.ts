@@ -48,8 +48,12 @@ const analyzeAndUpdateSupportRequest = async (id: string, message: string) => {
 
 	try {
 		analysis = await analyzeSupportMessage(message)
-	} catch {
-		console.error('Support request analysis failed', id)
+	} catch (error) {
+		console.error('Support request analysis failed', {
+			supportRequestId: id,
+			errorType: error instanceof Error ? error.name : 'unknown',
+			upstreamStatus: error instanceof GeminiHttpError ? error.status : undefined,
+		})
 
 		return prisma.supportRequest.update({
 			where,

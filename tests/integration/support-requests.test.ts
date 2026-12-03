@@ -201,6 +201,7 @@ for (const entry of cases) {
 		const hasAutomaticReply = !isBilling
 		const hasSavedReply = isBilling || hasAutomaticReply
 		const replyUnavailable = entry.id === 'delivery-1'
+		const recoversFrom503 = entry.id === 'delivery-2'
 		let reply = isExchange
 			? 'Ainda não consigo confirmar o prazo de troca para este pedido.'
 			: 'Seu pedido está em preparação.'
@@ -218,11 +219,17 @@ for (const entry of cases) {
 				? 'Que bom que você gostou da embalagem!'
 				: 'Sinalizei sua solicitação para revisão humana.'
 		}
+		if (shouldRetry || recoversFrom503) {
+			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+		}
 		if (shouldRetry) {
 			geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		}
 		geminiFetch.mockResolvedValueOnce(geminiResponse)
 		if (hasAutomaticReply) {
+			if (replyUnavailable || recoversFrom503) {
+				geminiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			}
 			geminiFetch.mockResolvedValueOnce(replyUnavailable
 				? new Response(null, { status: 503 })
 				: geminiTextResponse(needsInvestigation
@@ -280,7 +287,7 @@ for (const entry of cases) {
 				expect(String(exchangeRequestBody)).toContain('\\"eligibility\\":\\"UNCONFIRMED\\"')
 			}
 			if (isProductIssue) {
-				const productIssueRequestBody = geminiFetch.mock.calls[shouldRetry ? 2 : 1]?.[1]?.body
+				const productIssueRequestBody = geminiFetch.mock.calls[shouldRetry ? 3 : 1]?.[1]?.body
 				expect(String(productIssueRequestBody)).toContain(`\\"category\\":\\"${entry.expectedCategory}\\"`)
 			}
 			if (isOrderChange) {
@@ -297,7 +304,9 @@ for (const entry of cases) {
 				expect(followUp.status).toBe(201)
 				expect(await followUp.json()).toMatchObject({ replyStatus: 'NEEDS_REVIEW', reply: null })
 			}
-			expect(geminiFetch).toHaveBeenCalledTimes(1 + Number(shouldRetry) + Number(hasAutomaticReply))
+			const expectedCalls = 1 + Number(hasAutomaticReply) + 2 * Number(shouldRetry)
+				+ Number(replyUnavailable) + 2 * Number(recoversFrom503)
+			expect(geminiFetch).toHaveBeenCalledTimes(expectedCalls)
 		} finally {
 			geminiFetch.mockRestore()
 		}
