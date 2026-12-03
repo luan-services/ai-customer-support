@@ -53,8 +53,8 @@ A API usa `http://localhost:3000` por padrão. Se configurar `PORT=4004` para ro
 | Método | Rota | Uso |
 | --- | --- | --- |
 | `GET` | `/health` | Consultar o status da API |
-| `GET` | `/users` | Listar os usuários com `id` e `name`, ordenados por nome |
-| `GET` | `/users/:userId/orders` | Listar os pedidos do usuário |
+| `GET` | `/users` | Listar os usuários com `id`, `name` e `avatar`, ordenados por nome |
+| `GET` | `/users/:userId/orders` | Listar os pedidos do usuário, incluindo `image` |
 | `POST` | `/support-requests` | Criar uma solicitação e devolver a primeira resposta ou o aviso de revisão |
 | `GET` | `/support-requests` | Listar solicitações, com filtro opcional `replyStatus` |
 | `GET` | `/support-requests/:id` | Consultar a solicitação e seu histórico |

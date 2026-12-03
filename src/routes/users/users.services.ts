@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma'
 
 export const listUsers = () => {
 	return prisma.user.findMany({
-		select: { id: true, name: true },
+		select: { id: true, name: true, avatar: true },
 		orderBy: [{ name: 'asc' }, { id: 'asc' }],
 	})
 }
@@ -16,6 +16,7 @@ export const listUserOrders = async (userId: string) => {
 				select: {
 					id: true,
 					number: true,
+					image: true,
 					status: true,
 					estimatedDelivery: true,
 					createdAt: true,
