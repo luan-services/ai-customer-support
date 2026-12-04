@@ -15,9 +15,10 @@ import {
 	retrySupportRequest,
 } from './support-requests.services'
 
-export const supportRequestsRouter = new Hono()
+export const app = new Hono()
+export { app as supportRequestsRouter }
 
-supportRequestsRouter.post('/', async (c) => {
+app.post('/', async (c) => {
 	let body;
 
 	try {
@@ -44,7 +45,7 @@ supportRequestsRouter.post('/', async (c) => {
 	return c.json(supportRequest, 201)
 })
 
-supportRequestsRouter.get('/', async (c) => {
+app.get('/', async (c) => {
 	const query = listSupportRequestsQuerySchema.safeParse(c.req.query())
 
 	if (!query.success) {
@@ -59,7 +60,7 @@ supportRequestsRouter.get('/', async (c) => {
 	return c.json(supportRequests, 200)
 })
 
-supportRequestsRouter.get('/:id', async (c) => {
+app.get('/:id', async (c) => {
 	const result = supportRequestParamsSchema.safeParse(c.req.param())
 
 	if (!result.success) {
@@ -78,7 +79,7 @@ supportRequestsRouter.get('/:id', async (c) => {
 	return c.json(supportRequest, 200)
 })
 
-supportRequestsRouter.post('/:id/messages', async (c) => {
+app.post('/:id/messages', async (c) => {
 	const params = supportRequestParamsSchema.safeParse(c.req.param())
 
 	if (!params.success) {
@@ -109,7 +110,7 @@ supportRequestsRouter.post('/:id/messages', async (c) => {
 	return c.json(conversationTurn, 201)
 })
 
-supportRequestsRouter.post('/:id/draft-reply', async (c) => {
+app.post('/:id/draft-reply', async (c) => {
 	const params = supportRequestParamsSchema.safeParse(c.req.param())
 
 	if (!params.success) {
@@ -152,7 +153,7 @@ supportRequestsRouter.post('/:id/draft-reply', async (c) => {
 	return c.json({ status: result.replyStatus, reply: result.reply }, 200)
 })
 
-supportRequestsRouter.post('/:id/retry', async (c) => {
+app.post('/:id/retry', async (c) => {
 	const params = supportRequestParamsSchema.safeParse(c.req.param())
 
 	if (!params.success) {

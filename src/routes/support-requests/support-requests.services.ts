@@ -27,6 +27,7 @@ type SupportReplyToSave = {
 }
 
 const maxAutomaticDeliveryReplies = 4
+
 const orderStatusDescriptions: Record<OrderStatus, string> = {
 	PROCESSING: 'em preparação',
 	IN_TRANSIT: 'em trânsito',
@@ -42,12 +43,66 @@ const turnLimitReply: SupportReplyToSave = {
 	reviewReason: 'TURN_LIMIT_REACHED',
 }
 
+/* this is the first service called when a support request is opened.
+it saves the customer's message, classifies it, and tries to generate the first reply. */
+export const createSupportRequest = async ({ userId, orderId, message }: z.infer<typeof createSupportRequestSchema>) => {
+	const order = await prisma.order.findUnique({
+		where: { id: orderId, userId },
+		select: { id: true },
+	})
+
+	if (!order) {
+		return null
+	}
+
+	/* saves the first message so it is available if Gemini fails to respond */
+	const supportRequest = await prisma.supportRequest.create({
+		data: {
+			message,
+			orderId: order.id,
+			messages: { create: { role: SupportMessageRole.CUSTOMER, message } },
+		},
+	})
+
+	return analyzeAndDraftSupportRequest(supportRequest.id, supportRequest.message)
+}
+
+/* the service tries to generate the first reply once triage has assigned a category.
+if reply generation fails, the request stays ANALYZED.
+the /draft-reply route can try again using the saved category. */
+const analyzeAndDraftSupportRequest = async (id: string, message: string) => {
+	const analyzedRequest = await analyzeAndUpdateSupportRequest(id, message)
+
+	/* if triage fails, returns the saved request so the client can call /retry */
+	if (analyzedRequest.category === null) {
+		return analyzedRequest
+	}
+
+	/* if not, gemini already decided the category of the request and saved it, now we auto
+	call draftReply to send our first gemini reply */
+	const draftResult = await draftSupportRequestReply(analyzedRequest.id)
+	if (draftResult.kind === 'saved' || draftResult.kind === 'alreadyInReview') {
+		return draftResult.supportRequest
+	}
+
+	if (draftResult.kind === 'replyUnavailable' || draftResult.kind === 'generationFailed') {
+		return {
+			...analyzedRequest,
+			replyError: draftResult.kind === 'replyUnavailable' ? 'REPLY_UNAVAILABLE' : 'GENERATION_FAILED',
+		}
+	}
+
+	return analyzedRequest
+}
+
+/* if gemini fails during triage, the request is marked as FAILED.
+the /retry route can try again using the saved message. */
 const analyzeAndUpdateSupportRequest = async (id: string, message: string) => {
 	const where = { id }
-	let analysis: Awaited<ReturnType<typeof analyzeSupportMessage>>
+	let analysis;
 
 	try {
-		analysis = await analyzeSupportMessage(message)
+		analysis = await analyzeSupportMessage(message); /* --- first gemini call --- */
 	} catch (error) {
 		console.error('Support request analysis failed', {
 			supportRequestId: id,
@@ -70,50 +125,6 @@ const analyzeAndUpdateSupportRequest = async (id: string, message: string) => {
 			department: departmentByCategory[analysis.category],
 		},
 	})
-}
-
-export const createSupportRequest = async ({ userId, orderId, message }: z.infer<typeof createSupportRequestSchema>) => {
-	const order = await prisma.order.findUnique({
-		where: { id: orderId, userId },
-		select: { id: true },
-	})
-
-	if (!order) {
-		return null
-	}
-
-	// Guarda a primeira fala antes da triagem para preservá-la se o Gemini falhar.
-	const supportRequest = await prisma.supportRequest.create({
-		data: {
-			message,
-			orderId: order.id,
-			messages: { create: { role: SupportMessageRole.CUSTOMER, message } },
-		},
-	})
-
-	return analyzeAndDraftSupportRequest(supportRequest.id, supportRequest.message)
-}
-
-const analyzeAndDraftSupportRequest = async (id: string, message: string) => {
-	const analyzedRequest = await analyzeAndUpdateSupportRequest(id, message)
-
-	if (analyzedRequest.category === null) {
-		return analyzedRequest
-	}
-
-	const draftResult = await draftSupportRequestReply(analyzedRequest.id)
-	if (draftResult.kind === 'saved' || draftResult.kind === 'alreadyInReview') {
-		return draftResult.supportRequest
-	}
-
-	if (draftResult.kind === 'replyUnavailable' || draftResult.kind === 'generationFailed') {
-		return {
-			...analyzedRequest,
-			replyError: draftResult.kind === 'replyUnavailable' ? 'REPLY_UNAVAILABLE' : 'GENERATION_FAILED',
-		}
-	}
-
-	return analyzedRequest
 }
 
 export const listSupportRequests = (replyStatus?: SupportReplyStatus) => {
@@ -162,6 +173,27 @@ export const createSupportMessage = async (supportRequestId: string, message: st
 	}
 }
 
+const buildReplyHistory = (
+	messages: readonly { id: string, role: SupportMessageRole, message: string }[],
+	openingMessage: string,
+	customerMessageId?: string,
+) => {
+	/* uses messages through the turn that triggered the reply */
+	const customerMessageIndex = messages.findIndex(({ id }) => id === customerMessageId)
+	const messagesForReply = customerMessageIndex < 0 ? messages : messages.slice(0, customerMessageIndex + 1)
+	const [firstMessage] = messagesForReply
+	const historyIncludesOpeningMessage = firstMessage?.role === SupportMessageRole.CUSTOMER
+		&& firstMessage.message === openingMessage
+
+	/* older requests may store the opening message outside the conversation history */
+	return historyIncludesOpeningMessage
+		? messagesForReply
+		: [{ role: SupportMessageRole.CUSTOMER, message: openingMessage }, ...messagesForReply]
+}
+
+
+/* generates a reply for an analyzed request using its saved category and conversation.
+when a customer message ID is provided, replies to that turn. */
 export const draftSupportRequestReply = async (id: string, customerMessageId?: string) => {
 	const supportRequest = await prisma.supportRequest.findUnique({
 		where: { id },
@@ -179,17 +211,21 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 	}
 
 	const { message, status, category, order, messages } = supportRequest
+
+	/* requires a completed triage because the category determines which prompt to use */
 	const canDraftReply = status === SupportRequestStatus.ANALYZED && category !== null
 	if (!canDraftReply) {
 		return { kind: 'ineligible' } as const
 	}
 
+	/* returns the saved handoff reply if the request is already waiting for human review */
 	if (supportRequest.replyStatus === SupportReplyStatus.NEEDS_REVIEW) {
 		const { messages, order, ...saved } = supportRequest
 		const { reply, replyStatus, reviewReason } = saved
 		return { kind: 'alreadyInReview', supportRequest: saved, reply, replyStatus, reviewReason } as const
 	}
 
+	/* sends billing requests straight to Finance without asking Gemini to write a reply */
 	if (category === TriageCategory.BILLING) {
 		return saveAssistantReply(id, {
 			reply: 'Sinalizei sua solicitação para revisão do Financeiro.',
@@ -202,23 +238,15 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 		return { kind: 'ineligible' } as const
 	}
 
+	/* sends delivery requests to human review once they reach the automatic reply limit */
 	const automaticReplyCount = messages.filter(({ role }) => role === SupportMessageRole.ASSISTANT).length
 	if (category === TriageCategory.DELIVERY && automaticReplyCount >= maxAutomaticDeliveryReplies) {
 		return saveAssistantReply(id, turnLimitReply)
 	}
 
-	// Responde ao turno que disparou a chamada, mesmo se já houver uma fala mais recente.
-	const customerMessageIndex = messages.findIndex(({ id }) => id === customerMessageId)
-	const messagesForReply = customerMessageIndex < 0 ? messages : messages.slice(0, customerMessageIndex + 1)
-	const [firstMessage] = messagesForReply
-	const historyIncludesOpeningMessage = firstMessage?.role === SupportMessageRole.CUSTOMER
-		&& firstMessage.message === message
+	const history = buildReplyHistory(messages, message, customerMessageId)
 
-	// Solicitações antigas podem ter a primeira fala apenas no campo message.
-	const history = historyIncludesOpeningMessage
-		? messagesForReply
-		: [{ role: SupportMessageRole.CUSTOMER, message }, ...messagesForReply]
-
+	/* selects the Gemini prompt by category and passes the history and relevant order data */
 	let decision: Awaited<ReturnType<typeof decideDeliveryReply>>
 	try {
 		if (category === TriageCategory.EXCHANGE_OR_RETURN) {
@@ -240,6 +268,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 			upstreamStatus,
 		})
 
+		/* reports whether Gemini was unavailable or reply generation failed for another reason */
 		if (upstreamStatus === 503) {
 			return { kind: 'replyUnavailable' } as const
 		}
@@ -247,6 +276,7 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 		return { kind: 'generationFailed', error } as const
 	}
 
+	/* saves the standard handoff message or the reply generated by Gemini */
 	const needsReview = decision.action === 'HANDOFF'
 	const reviewReply = category === TriageCategory.ORDER_CHANGE_OR_CANCELLATION
 		? `O pedido ${order.number} consta ${orderStatusDescriptions[order.status]}. Sinalizei sua solicitação para revisão humana.`
@@ -259,9 +289,9 @@ export const draftSupportRequestReply = async (id: string, customerMessageId?: s
 }
 
 const saveAssistantReply = (supportRequestId: string, replyData: SupportReplyToSave) => {
-	// O status e a fala do assistente precisam ser gravados juntos.
+	/* saves the status and the assistant's message together */
 	return prisma.$transaction(async (tx) => {
-		// Outra resposta pode ter encaminhado o caso enquanto o Gemini respondia.
+		/* another reply may have escalated the request while Gemini was responding */
 		let [saved] = await tx.supportRequest.updateManyAndReturn({
 			where: {
 				id: supportRequestId,
@@ -281,7 +311,7 @@ const saveAssistantReply = (supportRequestId: string, replyData: SupportReplyToS
 
 		let finalReplyData = replyData
 		if (saved.category === TriageCategory.DELIVERY && replyData.replyStatus === SupportReplyStatus.DRAFTED) {
-			// Reconfere o limite com a solicitação bloqueada pela atualização acima.
+			/* checks the reply limit again while the update above holds the lock */
 			const automaticReplyCount = await tx.supportMessage.count({
 				where: { supportRequestId, role: SupportMessageRole.ASSISTANT },
 			})
@@ -299,6 +329,9 @@ const saveAssistantReply = (supportRequestId: string, replyData: SupportReplyToS
 	})
 }
 
+/* the /retry route accepts FAILED requests, sets them to PENDING,
+and runs triage again using the saved message on the same request.
+the automatic retry for a 503 happens separately in gemini.ts. */
 export const retrySupportRequest = async (id: string) => {
 	const [requestToRetry] = await prisma.supportRequest.updateManyAndReturn({
 		where: { id, status: SupportRequestStatus.FAILED },
